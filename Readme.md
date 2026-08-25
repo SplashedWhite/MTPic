@@ -10,7 +10,7 @@
 <p align="center">
   通过 USB/MTP 读取照片和视频，增量导入到电脑，不需要 ADB，也不依赖云服务。
 </p>
-
+<div align="center">
 ![Tauri 2](https://img.shields.io/badge/Tauri-2.x-blue?logo=tauri)
 ![Svelte 5](https://img.shields.io/badge/Svelte-5-FF3E00?logo=svelte&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)
