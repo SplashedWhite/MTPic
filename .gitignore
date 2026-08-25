@@ -1,0 +1,12 @@
+/target/
+/node_modules/
+/dist/
+/.rustup-local/
+/.svelte-kit/
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store
+Thumbs.db
+/.pnpm-store/

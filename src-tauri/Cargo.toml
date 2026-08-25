@@ -1,0 +1,32 @@
+[package]
+name = "mtpic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Local Android photo backup over Windows MTP"
+
+[lib]
+name = "mtpic_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "mtpic"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.4", features = [] }
+
+[dependencies]
+mtpic-core = { path = "../crates/mtpic-core" }
+mtpic-wpd = { path = "../crates/mtpic-wpd" }
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.8", features = [] }
+tauri-plugin-dialog = "2.4"
+tracing.workspace = true
+tracing-appender = "0.2"
+tracing-subscriber.workspace = true
+uuid.workspace = true
+

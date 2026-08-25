@@ -1,0 +1,20 @@
+[package]
+name = "mtpic-lab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mtpic-lab"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap = { version = "4.5", features = ["derive"] }
+mtpic-core = { path = "../mtpic-core" }
+mtpic-wpd = { path = "../mtpic-wpd" }
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
