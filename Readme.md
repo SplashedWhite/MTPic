@@ -1,15 +1,12 @@
-<p align="center">
-  <img src="assets/mtpic-icon.svg" width="96" height="96" alt="MTPic 图标" />
-</p>
-
-<h1 align="center">MTPic</h1>
 <div align="center">
-<p align="center">
-  Windows 上的 Android 手机照片备份工具
-</p>
-<p align="center">
+  <img src="assets/mtpic-icon.svg" width="96" height="96" alt="MTPic 图标" />
+
+# MTPic
+
+**Windows 上的 Android 手机照片备份工具**
+
   通过 USB/MTP 读取照片和视频，增量导入到电脑，不需要 ADB，也不依赖云服务。
-</p>
+
 ![Tauri 2](https://img.shields.io/badge/Tauri-2.x-blue?logo=tauri)
 ![Svelte 5](https://img.shields.io/badge/Svelte-5-FF3E00?logo=svelte&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)
