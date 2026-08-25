@@ -7,10 +7,17 @@
 <p align="center">
   Windows 上的 Android 手机照片备份工具
 </p>
-
 <p align="center">
   通过 USB/MTP 读取照片和视频，增量导入到电脑，不需要 ADB，也不依赖云服务。
 </p>
+
+![Tauri 2](https://img.shields.io/badge/Tauri-2.x-blue?logo=tauri)
+![Svelte 5](https://img.shields.io/badge/Svelte-5-FF3E00?logo=svelte&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)
+![License](https://img.shields.io/badge/License-MIT-yellow)
+
+</div>
+
 
 ---
 
@@ -30,6 +37,10 @@ MTPic 直接使用 Windows WPD（Windows Portable Devices）访问 Android 手�
 - 支持暂停、取消、断线恢复、失败记录和失败文件重试。
 - 自动处理 Windows 非法文件名、保留名称、同名文件和过长文件名。
 - 数据库、日志和媒体文件全部保存在本机，应用运行期间不主动发起网络请求。
+
+![screenshot1](assets/Screenshot1.png)
+
+![screenshot1](assets/Screenshot2.png)
 
 ## 快速开始
 
