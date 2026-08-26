@@ -3,6 +3,11 @@
   import { Channel, invoke } from "@tauri-apps/api/core";
   import { open } from "@tauri-apps/plugin-dialog";
   import Icon from "./Icon.svelte";
+  import {
+    effectiveSelectedFolders,
+    hasSelectedAncestor,
+    toggleFolderSelection
+  } from "./folder-selection";
   import type {
     DeviceSummary,
     FolderNode,
@@ -17,12 +22,14 @@
   let devices: DeviceSummary[] = [];
   let selectedDeviceKey = "";
   let folders: FolderNode[] = [];
+  let knownFolders = new Map<string, SourceFolder>();
   let selectedFolderIds = new Set<string>();
   let destinationRoot = "";
   let includeImages = true;
   let includeVideos = true;
   let loadingDevices = true;
   let loadingFolders = false;
+  let deviceRefreshInFlight = false;
   let scanning = false;
   let importing = false;
   let statusMessage = "正在查找通过 USB 连接的手机…";
@@ -35,7 +42,7 @@
   let scanBytes = 0;
 
   $: selectedDevice = devices.find((device) => device.key === selectedDeviceKey);
-  $: selectedFolders = folders.filter((folder) => selectedFolderIds.has(folder.objectId));
+  $: selectedFolders = effectiveSelectedFolders(selectedFolderIds, knownFolders);
   $: pendingFiles = plan ? Math.max(0, plan.mediaCount - plan.alreadyImportedCount) : 0;
   $: importPercent = job && job.totalBytes > 0
     ? Math.min(100, (job.completedBytes / job.totalBytes) * 100)
@@ -52,20 +59,33 @@
   async function refreshDevices(showLoading: boolean) {
     // WPD is deliberately single-threaded. Do not queue periodic discovery calls
     // behind a long-running scan or transfer on the same worker.
-    if ((scanning || importing) && !showLoading) return;
+    if (deviceRefreshInFlight || scanning || importing) return;
+    deviceRefreshInFlight = true;
     if (showLoading) loadingDevices = true;
+    if (showLoading) errorMessage = "";
     try {
-      const nextDevices = await invoke<DeviceSummary[]>("list_devices");
+      const shouldRecoverFolders = Boolean(selectedDeviceKey) && folders.length === 0;
+      const nextDevices = await invoke<DeviceSummary[]>("list_devices", {
+        forceRefresh: showLoading || shouldRecoverFolders
+      });
       devices = nextDevices;
+      let shouldLoadFolders = false;
       if (selectedDeviceKey && !devices.some((device) => device.key === selectedDeviceKey)) {
         selectedDeviceKey = "";
         folders = [];
+        knownFolders = new Map();
+        selectedFolderIds = new Set();
         plan = null;
         statusMessage = "手机已断开。重新连接并选择“文件传输 / MTP”。";
       }
       if (!selectedDeviceKey && devices.length === 1) {
         selectedDeviceKey = devices[0].key;
-        await loadRootFolders();
+        shouldLoadFolders = true;
+      } else if (selectedDeviceKey && (showLoading || shouldRecoverFolders)) {
+        shouldLoadFolders = true;
+      }
+      if (shouldLoadFolders) {
+        await loadRootFolders(!showLoading);
       }
       if (devices.length === 0 && !scanning && !importing) {
         statusMessage = "连接手机、解锁屏幕，然后选择“文件传输 / MTP”。";
@@ -73,39 +93,54 @@
         statusMessage = "请选择要备份的手机。";
       }
     } catch (error) {
-      errorMessage = String(error);
+      if (showLoading) {
+        errorMessage = String(error);
+      } else if (selectedDeviceKey && folders.length === 0) {
+        statusMessage = "手机已连接，但尚未开放文件。请解锁并选择“文件传输 / MTP”。";
+      }
     } finally {
       loadingDevices = false;
+      deviceRefreshInFlight = false;
     }
   }
 
   async function chooseDevice(key: string) {
     if (scanning || importing) return;
     selectedDeviceKey = key;
+    folders = [];
+    knownFolders = new Map();
+    selectedFolderIds = new Set();
     plan = null;
     job = null;
     failures = [];
     await loadRootFolders();
   }
 
-  async function loadRootFolders() {
-    if (!selectedDeviceKey) return;
+  async function loadRootFolders(silent = false) {
+    if (!selectedDeviceKey || loadingFolders) return;
     loadingFolders = true;
-    errorMessage = "";
+    if (!silent) errorMessage = "";
     try {
       const roots = await invoke<SourceFolder[]>("list_source_folders", {
         deviceKey: selectedDeviceKey,
         parent: null
       });
       folders = roots.map((folder) => ({ ...folder, depth: 0, expanded: false, loading: false }));
+      knownFolders = new Map(roots.map((folder) => [folder.objectId, folder]));
       selectedFolderIds = new Set(
         roots.filter((folder) => folder.selectedByDefault).map((folder) => folder.objectId)
       );
-      statusMessage = selectedFolderIds.size > 0
-        ? "已选中常见相册目录，可以开始扫描。"
-        : "没有找到默认相册目录，请手动选择来源。";
+      statusMessage = roots.length === 0
+        ? "手机已连接，但尚未开放文件。请解锁并选择“文件传输 / MTP”，切换后会自动重试。"
+        : selectedFolderIds.size > 0
+          ? "已选中常见相册目录，可以开始扫描。"
+          : "没有找到默认相册目录，请手动选择来源。";
     } catch (error) {
-      errorMessage = String(error);
+      if (silent) {
+        statusMessage = "手机已连接，但尚未开放文件。请解锁并选择“文件传输 / MTP”。";
+      } else {
+        errorMessage = String(error);
+      }
     } finally {
       loadingFolders = false;
     }
@@ -139,6 +174,9 @@
         expanded: false,
         loading: false
       }));
+      const nextKnownFolders = new Map(knownFolders);
+      for (const child of children) nextKnownFolders.set(child.objectId, child);
+      knownFolders = nextKnownFolders;
       folders = [
         ...folders.slice(0, index),
         { ...parent, expanded: true, loading: false },
@@ -153,11 +191,20 @@
   }
 
   function toggleFolder(folder: FolderNode) {
-    const next = new Set(selectedFolderIds);
-    if (next.has(folder.objectId)) next.delete(folder.objectId);
-    else next.add(folder.objectId);
-    selectedFolderIds = next;
+    if (scanning || importing) return;
+    const nextSelection = toggleFolderSelection(folder, selectedFolderIds, knownFolders);
+    selectedFolderIds = nextSelection;
     plan = null;
+    statusMessage = effectiveSelectedFolders(nextSelection, knownFolders).length > 0
+      ? "已选择来源，可以开始扫描。"
+      : "请选择至少一个来源目录。";
+  }
+
+  function clearFolderSelection() {
+    if (selectedFolders.length === 0 || scanning || importing) return;
+    selectedFolderIds = new Set();
+    plan = null;
+    statusMessage = "请选择至少一个来源目录。";
   }
 
   async function chooseDestination() {
@@ -376,19 +423,35 @@
       <article class="card">
         <div class="card-heading compact">
           <h2>来源</h2>
-          <span class="count-badge">已选 {selectedFolderIds.size} 个</span>
+          <div class="source-heading-actions">
+            <span class="count-badge">已选 {selectedFolders.length} 个</span>
+            <button
+              class="text-button clear-folders-button"
+              disabled={selectedFolders.length === 0 || scanning || importing}
+              on:click={clearFolderSelection}
+            >全部取消</button>
+          </div>
         </div>
         {#if loadingFolders}
           <div class="skeleton-list"><i></i><i></i><i></i></div>
         {:else if folders.length === 0}
-          <p class="muted-block">选择手机后，这里会显示 DCIM、Pictures、Movies 等目录。</p>
+          <p class="muted-block">
+            {selectedDeviceKey
+              ? "请解锁手机并选择“文件传输 / MTP”，切换后会自动重试。"
+              : "选择手机后，这里会显示 DCIM、Pictures、Movies 等目录。"}
+          </p>
         {:else}
           <div class="folder-list">
             {#each folders as folder, index (folder.objectId)}
-              <div class="folder-row" style={`--depth:${folder.depth}`}>
+              {@const includedByParent = hasSelectedAncestor(folder, selectedFolderIds, knownFolders)}
+              <div
+                class="folder-row"
+                class:included-by-parent={includedByParent}
+                style={`--depth:${folder.depth}`}
+              >
                 <button
                   class="expand-button"
-                  disabled={!folder.hasChildren}
+                  disabled={!folder.hasChildren || scanning || importing}
                   aria-label={folder.expanded ? "收起目录" : "展开目录"}
                   on:click={() => toggleExpanded(index)}
                 >
@@ -398,17 +461,21 @@
                     <Icon name={folder.expanded ? "chevron-down" : "chevron-right"} size={16} />
                   {/if}
                 </button>
-                <label>
+                <label
+                  aria-disabled={includedByParent}
+                  title={includedByParent ? "已随父目录包含" : undefined}
+                >
                   <input
                     type="checkbox"
                     checked={selectedFolderIds.has(folder.objectId)}
+                    disabled={includedByParent || scanning || importing}
                     on:change={() => toggleFolder(folder)}
                   />
                   <span class="custom-check"><Icon name="check" size={13} strokeWidth={2.2} /></span>
                   <span class="folder-icon"><Icon name="folder" size={22} /></span>
                   <span>
                     <strong>{folder.displayName}</strong>
-                    <small>{folder.storageName}{folder.relativePath ? ` · ${folder.relativePath}` : ""}</small>
+                    <small>{folder.storageName}{folder.relativePath ? ` · ${folder.relativePath}` : ""}{includedByParent ? " · 已随父目录包含" : ""}</small>
                   </span>
                 </label>
               </div>
@@ -455,7 +522,7 @@
         <div class="review-stats">
           <div><strong>{plan.mediaCount.toLocaleString()}</strong><span>文件</span></div>
           <div><strong>{formatBytes(plan.totalBytes)}</strong><span>总容量</span></div>
-          <div><strong>{plan.alreadyImportedCount.toLocaleString()}</strong><span>已备份</span></div>
+          <div><strong>{plan.alreadyImportedCount.toLocaleString()}</strong><span>此位置已备份</span></div>
           <div><strong>{pendingFiles.toLocaleString()}</strong><span>待导入</span></div>
         </div>
         {#if plan.collisionCount > 0 || plan.unknownSizeCount > 0}
@@ -518,6 +585,6 @@
   </section>
 
   <footer>
-    <span>MTPic 0.1.0 · 本地备份</span>
+    <span>MTPic 0.1.1 · 本地备份</span>
   </footer>
 </main>

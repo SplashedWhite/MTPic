@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "mtpic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mtpic-core",
  "mtpic-wpd",
@@ -2059,7 +2059,7 @@ dependencies = [
 
 [[package]]
 name = "mtpic-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "directories",
@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "mtpic-lab"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2086,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "mtpic-wpd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "filetime",
  "mtpic-core",

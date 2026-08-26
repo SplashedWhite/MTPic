@@ -8,7 +8,9 @@ mod types;
 
 pub use database::{Database, DatabaseError, RecoveryAction};
 pub use filtering::{classify_media, is_excluded_directory};
-pub use pathing::{collision_path, destination_path, partial_path, sanitize_component};
+pub use pathing::{
+    collision_path, destination_path, destination_roots_match, partial_path, sanitize_component,
+};
 pub use progress::{ControlDecision, ControlFlags, ProgressCounter};
 pub use types::*;
 

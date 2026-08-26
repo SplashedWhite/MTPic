@@ -37,15 +37,25 @@ impl AppState {
             *active = None;
         }
     }
+
+    fn operation_active(&self) -> bool {
+        self.active_operation.lock().is_some()
+    }
 }
 
 #[tauri::command]
 async fn list_devices(
+    force_refresh: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<mtpic_core::DeviceSummary>, String> {
+    if state.operation_active() {
+        return Err("扫描或导入期间不能刷新设备".to_owned());
+    }
     let service = state.service.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        service.list_devices().map_err(|error| error.to_string())
+        service
+            .refresh_devices(force_refresh.unwrap_or(false))
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?

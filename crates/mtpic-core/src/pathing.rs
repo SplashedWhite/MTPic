@@ -104,6 +104,29 @@ pub fn partial_path(final_path: &Path, job_id: &str) -> PathBuf {
     final_path.with_file_name(format!(".{file_name}.mtpic-{short_job}.partial"))
 }
 
+pub fn destination_roots_match(left: &Path, right: &Path) -> bool {
+    destination_root_key(left) == destination_root_key(right)
+}
+
+fn destination_root_key(root: &Path) -> String {
+    let absolute = std::fs::canonicalize(root).unwrap_or_else(|_| {
+        if root.is_absolute() {
+            root.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|current| current.join(root))
+                .unwrap_or_else(|_| root.to_path_buf())
+        }
+    });
+    let mut normalized = absolute.to_string_lossy().replace('/', "\\");
+    if let Some(unc) = normalized.strip_prefix("\\\\?\\UNC\\") {
+        normalized = format!("\\\\{unc}");
+    } else if let Some(path) = normalized.strip_prefix("\\\\?\\") {
+        normalized = path.to_owned();
+    }
+    normalized.trim_end_matches('\\').to_lowercase()
+}
+
 fn append_hash(value: &str, hash: &str) -> String {
     let path = Path::new(value);
     let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or(value);
@@ -151,5 +174,31 @@ mod tests {
         let collision = collision_path(&original, "12345678");
         assert_ne!(collision, original);
         assert!(!collision.exists());
+    }
+
+    #[test]
+    fn destination_root_identity_ignores_equivalent_spelling() {
+        let dir = tempdir().unwrap();
+        let with_dot = dir.path().join(".");
+        let with_trailing_separator = PathBuf::from(format!(
+            "{}{}",
+            dir.path().display(),
+            std::path::MAIN_SEPARATOR
+        ));
+        assert!(destination_roots_match(dir.path(), &with_dot));
+        assert!(destination_roots_match(
+            dir.path(),
+            &with_trailing_separator
+        ));
+    }
+
+    #[test]
+    fn different_destination_roots_do_not_match() {
+        let dir = tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        assert!(!destination_roots_match(&first, &second));
     }
 }

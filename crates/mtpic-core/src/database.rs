@@ -244,17 +244,26 @@ impl Database {
     pub fn completed_candidates(
         &self,
         media: &MediaObject,
+        destination_root: &Path,
     ) -> Result<Vec<ImportRecord>, DatabaseError> {
         let connection = self.connection.lock();
         let mut statement = connection.prepare(
-            "SELECT record_id, job_id, device_key, storage_key, persistent_id, object_id,
-                    relative_path, original_file_name, media_kind, source_size, modified_ms,
-                    created_ms, destination_path, temp_path, state, actual_size, last_error
+            "SELECT media_records.record_id, media_records.job_id, media_records.device_key,
+                    media_records.storage_key, media_records.persistent_id,
+                    media_records.object_id, media_records.relative_path,
+                    media_records.original_file_name, media_records.media_kind,
+                    media_records.source_size, media_records.modified_ms,
+                    media_records.created_ms, media_records.destination_path,
+                    media_records.temp_path, media_records.state, media_records.actual_size,
+                    media_records.last_error, jobs.destination_root
              FROM media_records
-             WHERE device_key=?1 AND state='completed'
-               AND ((persistent_id IS NOT NULL AND persistent_id=?2)
-                    OR (storage_key=?3 AND lower(replace(relative_path, '\\', '/'))=?4))
-             ORDER BY completed_ms DESC",
+             INNER JOIN jobs ON jobs.job_id=media_records.job_id
+             WHERE media_records.device_key=?1 AND media_records.state='completed'
+               AND ((media_records.persistent_id IS NOT NULL
+                     AND media_records.persistent_id=?2)
+                    OR (media_records.storage_key=?3
+                        AND lower(replace(media_records.relative_path, '\\', '/'))=?4))
+             ORDER BY media_records.completed_ms DESC",
         )?;
         let normalized_path = crate::normalize_source_path(&media.relative_path);
         let rows = statement.query_map(
@@ -264,17 +273,30 @@ impl Database {
                 media.storage_key,
                 normalized_path,
             ],
-            row_to_record,
+            |row| {
+                Ok((
+                    row_to_record(row)?,
+                    PathBuf::from(row.get::<_, String>(17)?),
+                ))
+            },
         )?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        let mut candidates = Vec::new();
+        for row in rows {
+            let (record, record_root) = row?;
+            if crate::destination_roots_match(&record_root, destination_root) {
+                candidates.push(record);
+            }
+        }
+        Ok(candidates)
     }
 
     pub fn find_strong_match(
         &self,
         media: &MediaObject,
+        destination_root: &Path,
     ) -> Result<Option<ImportRecord>, DatabaseError> {
         Ok(self
-            .completed_candidates(media)?
+            .completed_candidates(media, destination_root)?
             .into_iter()
             .find(|record| crate::is_strong_match(media, record)))
     }
@@ -555,7 +577,52 @@ mod tests {
         std::fs::write(&destination, b"data").unwrap();
         let actions = database.recover_incomplete().unwrap();
         assert_eq!(actions, vec![RecoveryAction::MarkedCompleted(destination)]);
-        assert!(database.find_strong_match(&media()).unwrap().is_some());
+        assert!(
+            database
+                .find_strong_match(&media(), dir.path())
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn completed_match_is_scoped_to_destination_root() {
+        let dir = tempdir().unwrap();
+        let first_root = dir.path().join("first");
+        let second_root = dir.path().join("second");
+        std::fs::create_dir_all(&first_root).unwrap();
+        std::fs::create_dir_all(&second_root).unwrap();
+        let database = Database::open(dir.path().join("db.sqlite")).unwrap();
+        database.upsert_device(&device()).unwrap();
+        database
+            .create_job("job", "device", &first_root, 1, 4)
+            .unwrap();
+        let destination = first_root.join("image.jpg");
+        let temp = first_root.join("image.partial");
+        let record = database
+            .begin_transfer("job", &media(), &destination, &temp)
+            .unwrap();
+        std::fs::write(&destination, b"data").unwrap();
+        database.complete_transfer(record, 4).unwrap();
+
+        assert!(
+            database
+                .find_strong_match(&media(), &first_root)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            database
+                .find_strong_match(&media(), &first_root.join("."))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            database
+                .find_strong_match(&media(), &second_root)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

@@ -89,6 +89,7 @@ pub struct TransferOutcome {
 
 enum Request {
     ListDevices {
+        reset_session: bool,
         reply: mpsc::Sender<Result<Vec<DeviceSummary>, WpdError>>,
     },
     ListFolders {
@@ -133,7 +134,14 @@ impl WpdService {
     }
 
     pub fn list_devices(&self) -> Result<Vec<DeviceSummary>, WpdError> {
-        self.request(|reply| Request::ListDevices { reply })
+        self.refresh_devices(false)
+    }
+
+    pub fn refresh_devices(&self, reset_session: bool) -> Result<Vec<DeviceSummary>, WpdError> {
+        self.request(|reply| Request::ListDevices {
+            reset_session,
+            reply,
+        })
     }
 
     pub fn list_folders(

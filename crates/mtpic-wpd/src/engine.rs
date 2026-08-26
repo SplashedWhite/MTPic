@@ -101,7 +101,10 @@ impl<C: PortableDeviceClient> ImportEngine<C> {
         };
         let mut items = Vec::new();
         for media in scanned {
-            match self.database.find_strong_match(&media) {
+            match self
+                .database
+                .find_strong_match(&media, &request.destination_root)
+            {
                 Ok(Some(_)) => {
                     summary.already_imported_count += 1;
                 }
@@ -194,7 +197,7 @@ impl<C: PortableDeviceClient> ImportEngine<C> {
 
             if self
                 .database
-                .find_strong_match(&item.media)
+                .find_strong_match(&item.media, &plan.summary.destination_root)
                 .map_err(database_error)?
                 .is_some()
             {
@@ -589,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn fake_stream_imports_and_second_scan_skips() {
+    fn backup_history_is_independent_for_each_destination_root() {
         let dir = tempdir().unwrap();
         let media = media_with_size(Some(4));
         let client = FakeClient {
@@ -598,26 +601,66 @@ mod tests {
         };
         let database = Arc::new(Database::open(dir.path().join("db.sqlite")).unwrap());
         let engine = ImportEngine::new(client, database);
-        let request = scan_request(dir.path());
+        let request_a = scan_request(dir.path());
         let emit_scan: Arc<dyn Fn(ScanEvent) + Send + Sync> = Arc::new(|_| {});
-        let plan = engine
+        let plan_a = engine
             .build_plan(
-                request.clone(),
+                request_a.clone(),
                 Arc::new(ControlFlags::default()),
                 emit_scan.clone(),
             )
             .unwrap();
-        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan_a.items.len(), 1);
         let emit_import: Arc<dyn Fn(ImportEvent) + Send + Sync> = Arc::new(|_| {});
         let result = engine
-            .execute_plan(&plan, Arc::new(ControlFlags::default()), emit_import)
+            .execute_plan(
+                &plan_a,
+                Arc::new(ControlFlags::default()),
+                emit_import.clone(),
+            )
             .unwrap();
         assert_eq!(result.state, JobState::Completed);
-        let second = engine
-            .build_plan(request, Arc::new(ControlFlags::default()), emit_scan)
+        assert!(plan_a.items[0].destination_path.exists());
+
+        let second_a = engine
+            .build_plan(
+                request_a,
+                Arc::new(ControlFlags::default()),
+                emit_scan.clone(),
+            )
             .unwrap();
-        assert!(second.items.is_empty());
-        assert_eq!(second.summary.already_imported_count, 1);
+        assert!(second_a.items.is_empty());
+        assert_eq!(second_a.summary.already_imported_count, 1);
+
+        let destination_b = dir.path().join("backup-b");
+        std::fs::create_dir_all(&destination_b).unwrap();
+        let mut request_b = scan_request(dir.path());
+        request_b.destination_root = destination_b;
+        let plan_b = engine
+            .build_plan(
+                request_b.clone(),
+                Arc::new(ControlFlags::default()),
+                emit_scan.clone(),
+            )
+            .unwrap();
+        assert_eq!(plan_b.summary.already_imported_count, 0);
+        assert_eq!(plan_b.items.len(), 1);
+
+        let result = engine
+            .execute_plan(&plan_b, Arc::new(ControlFlags::default()), emit_import)
+            .unwrap();
+        assert_eq!(result.state, JobState::Completed);
+        assert!(plan_b.items[0].destination_path.exists());
+        assert_ne!(
+            plan_a.items[0].destination_path,
+            plan_b.items[0].destination_path
+        );
+
+        let second_b = engine
+            .build_plan(request_b, Arc::new(ControlFlags::default()), emit_scan)
+            .unwrap();
+        assert!(second_b.items.is_empty());
+        assert_eq!(second_b.summary.already_imported_count, 1);
     }
 
     #[test]

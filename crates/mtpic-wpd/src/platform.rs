@@ -50,8 +50,11 @@ pub(super) fn run_worker(
 
     while let Ok(request) = receiver.recv() {
         match request {
-            Request::ListDevices { reply } => {
-                let _ = reply.send(worker.list_devices());
+            Request::ListDevices {
+                reset_session,
+                reply,
+            } => {
+                let _ = reply.send(worker.list_devices(reset_session));
             }
             Request::ListFolders {
                 device_key,
@@ -146,7 +149,10 @@ impl Worker {
         }
     }
 
-    fn list_devices(&mut self) -> Result<Vec<DeviceSummary>, WpdError> {
+    fn list_devices(&mut self, reset_session: bool) -> Result<Vec<DeviceSummary>, WpdError> {
+        if reset_session {
+            self.close_session();
+        }
         unsafe {
             self.manager
                 .RefreshDeviceList()
@@ -223,7 +229,7 @@ impl Worker {
         }
         self.close_session();
         if !self.known_devices.contains_key(device_key) {
-            let _ = self.list_devices()?;
+            let _ = self.list_devices(false)?;
         }
         let pnp_id = self
             .known_devices
