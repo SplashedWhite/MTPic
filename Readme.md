@@ -38,6 +38,8 @@ MTPic 直接使用 Windows WPD（Windows Portable Devices）访问 Android 手�
 
 ![screenshot1](assets/Screenshot2.png)
 
+![screenshot1](assets/Screenshot3.png)
+
 ## 快速开始
 
 ### 1. 安装应用
