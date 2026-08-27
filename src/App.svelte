@@ -37,6 +37,7 @@
   let plan: PlanSummary | null = null;
   let job: JobSnapshot | null = null;
   let failures: ImportFailure[] = [];
+  let scanFolders = 0;
   let scanObjects = 0;
   let scanMedia = 0;
   let scanBytes = 0;
@@ -221,6 +222,7 @@
     plan = null;
     job = null;
     failures = [];
+    scanFolders = 0;
     scanObjects = 0;
     scanMedia = 0;
     scanBytes = 0;
@@ -229,6 +231,7 @@
     const onEvent = new Channel<ScanEvent>();
     onEvent.onmessage = (message) => {
       if (message.event === "progress") {
+        scanFolders = message.data.foldersScanned;
         scanObjects = message.data.objectsScanned;
         scanMedia = message.data.mediaFound;
         scanBytes = message.data.bytesFound;
@@ -513,7 +516,7 @@
         <div class="scan-animation"><span></span></div>
         <div class="grow">
           <h2>正在扫描</h2>
-          <p>已检查 {scanObjects.toLocaleString()} 个对象，发现 {scanMedia.toLocaleString()} 个媒体文件 · {formatBytes(scanBytes)}</p>
+          <p>已扫描 {scanFolders.toLocaleString()} 个目录，检查 {scanObjects.toLocaleString()} 个对象，发现 {scanMedia.toLocaleString()} 个媒体文件 · 已统计 {formatBytes(scanBytes)}</p>
           <div class="indeterminate"><i></i></div>
         </div>
       </article>
@@ -585,6 +588,6 @@
   </section>
 
   <footer>
-    <span>MTPic 0.1.1 · 本地备份</span>
+    <span>MTPic 0.1.2 · 本地备份</span>
   </footer>
 </main>

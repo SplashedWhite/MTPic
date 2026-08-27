@@ -20,7 +20,7 @@
 MTPic 直接使用 Windows WPD（Windows Portable Devices）访问 Android 手机公开的 MTP 内容。它面向“把手机中的照片和视频可靠地保存到电脑”这一件事设计，不经过资源管理器的复制界面，也不会在手机上删除、移动或写入文件。
 
 > [!IMPORTANT]
-> 当前版本为 **0.1.1**，面向 Windows 10/11 x64 与 Android MTP。安装包暂未进行代码签名，不支持 iPhone、ADB、手机端删除、双向同步或多设备并行导入。
+> 当前版本为 **0.1.2**，面向 Windows 10/11 x64 与 Android MTP。安装包暂未进行代码签名，不支持 iPhone、ADB、手机端删除、双向同步或多设备并行导入。
 
 ## 功能特点
 
@@ -47,7 +47,7 @@ MTPic 直接使用 Windows WPD（Windows Portable Devices）访问 Android 手�
 从项目的 Releases 页面下载 `MTPic_<版本>_x64-setup.exe` 并运行。当前本地构建生成的安装包位于：
 
 ```text
-target\release\bundle\nsis\MTPic_0.1.1_x64-setup.exe
+target\release\bundle\nsis\MTPic_0.1.2_x64-setup.exe
 ```
 
 安装程序按当前 Windows 用户安装。电脑缺少 WebView2 时，安装程序会引导完成安装。
@@ -305,7 +305,7 @@ pnpm tauri build
 
 ```text
 target\release\mtpic.exe
-target\release\bundle\nsis\MTPic_0.1.1_x64-setup.exe
+target\release\bundle\nsis\MTPic_0.1.2_x64-setup.exe
 ```
 
 安装方式为 `currentUser`。安装包未签名、不包含自动更新，并会在需要时引导安装 WebView2。

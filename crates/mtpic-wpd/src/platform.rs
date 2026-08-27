@@ -10,6 +10,7 @@ use std::io::Write;
 use std::path::Path;
 use std::ptr;
 use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 use windows::Win32::Devices::PortableDevices::*;
 use windows::Win32::Foundation::{E_FAIL, GENERIC_READ};
 use windows::Win32::Storage::FileSystem::SECURITY_IMPERSONATION;
@@ -23,6 +24,39 @@ use windows::core::HRESULT;
 use windows::core::{GUID, PCWSTR, PWSTR, w};
 
 const DEVICE_ROOT_ID: &str = "DEVICE";
+const CHILD_BATCH_SIZE: usize = 128;
+const SCAN_PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+
+struct ScanProgressEmitter<'a> {
+    sender: &'a mpsc::Sender<ScanProgress>,
+    last_sent: Option<Instant>,
+}
+
+impl<'a> ScanProgressEmitter<'a> {
+    fn new(sender: &'a mpsc::Sender<ScanProgress>) -> Self {
+        Self {
+            sender,
+            last_sent: None,
+        }
+    }
+
+    fn emit(&mut self, progress: ScanProgress, force: bool) -> bool {
+        self.emit_at(progress, Instant::now(), force)
+    }
+
+    fn emit_at(&mut self, progress: ScanProgress, now: Instant, force: bool) -> bool {
+        if !force
+            && self
+                .last_sent
+                .is_some_and(|last_sent| now.duration_since(last_sent) < SCAN_PROGRESS_INTERVAL)
+        {
+            return false;
+        }
+        let _ = self.sender.send(progress);
+        self.last_sent = Some(now);
+        true
+    }
+}
 
 pub(super) fn run_worker(
     receiver: mpsc::Receiver<Request>,
@@ -288,6 +322,7 @@ impl Worker {
         let session = self.ensure_session(&request.device_key)?;
         let mut media = Vec::new();
         let mut progress = ScanProgress::default();
+        let mut progress_emitter = ScanProgressEmitter::new(progress_sender);
         let mut stack = request
             .selected_folders
             .iter()
@@ -300,74 +335,81 @@ impl Worker {
                 return Err(WpdError::Cancelled);
             }
             progress.folders_scanned += 1;
-            let children = enumerate_children(&session.content, &folder.object_id)?;
-            for object_id in children {
-                progress.objects_scanned += 1;
-                let properties = read_object_properties(&session.properties, &object_id)?;
-                let name = properties
-                    .original_file_name
-                    .clone()
-                    .unwrap_or_else(|| properties.name.clone());
-                if is_folder(&properties) {
-                    if !is_excluded_directory(&properties.name) {
-                        let relative_path = join_source_path(&folder_path, &properties.name);
-                        stack.push((
-                            SourceFolder {
+            progress_emitter.emit(progress, true);
+            let enumerator = child_object_enumerator(&session.content, &folder.object_id)?;
+            loop {
+                let (children, finished) = next_child_batch(&enumerator)?;
+                for object_id in children {
+                    if control.decision() == ControlDecision::CancelNow {
+                        return Err(WpdError::Cancelled);
+                    }
+                    progress.objects_scanned += 1;
+                    let properties = read_object_properties(&session.properties, &object_id)?;
+                    let name = properties
+                        .original_file_name
+                        .clone()
+                        .unwrap_or_else(|| properties.name.clone());
+                    if is_folder(&properties) {
+                        if !is_excluded_directory(&properties.name) {
+                            let relative_path = join_source_path(&folder_path, &properties.name);
+                            stack.push((
+                                SourceFolder {
+                                    object_id,
+                                    storage_key: folder.storage_key.clone(),
+                                    storage_name: folder.storage_name.clone(),
+                                    relative_path: relative_path.clone(),
+                                    display_name: properties.name,
+                                    selected_by_default: false,
+                                    has_children: true,
+                                },
+                                relative_path,
+                            ));
+                        }
+                    } else if let Some(kind) =
+                        classify_media(&name).or_else(|| match properties.content_type {
+                            Some(content_type) if content_type == WPD_CONTENT_TYPE_IMAGE => {
+                                Some(MediaKind::Image)
+                            }
+                            Some(content_type) if content_type == WPD_CONTENT_TYPE_VIDEO => {
+                                Some(MediaKind::Video)
+                            }
+                            _ => None,
+                        })
+                    {
+                        if (kind == MediaKind::Image && request.include_images)
+                            || (kind == MediaKind::Video && request.include_videos)
+                        {
+                            let relative_path = join_source_path(&folder_path, &name);
+                            progress.media_found += 1;
+                            progress.bytes_found = progress
+                                .bytes_found
+                                .saturating_add(properties.size.unwrap_or(0));
+                            media.push(MediaObject {
                                 object_id,
+                                parent_id: folder.object_id.clone(),
+                                persistent_id: properties.persistent_id,
+                                device_key: session.summary.key.clone(),
+                                device_name: session.summary.friendly_name.clone(),
                                 storage_key: folder.storage_key.clone(),
                                 storage_name: folder.storage_name.clone(),
-                                relative_path: relative_path.clone(),
-                                display_name: properties.name,
-                                selected_by_default: false,
-                                has_children: true,
-                            },
-                            relative_path,
-                        ));
+                                relative_path,
+                                original_file_name: name,
+                                size: properties.size,
+                                modified_unix_ms: properties.modified_unix_ms,
+                                created_unix_ms: properties.created_unix_ms,
+                                kind,
+                            });
+                        }
                     }
-                    continue;
+                    progress_emitter.emit(progress, false);
                 }
-                let Some(kind) = classify_media(&name).or_else(|| match properties.content_type {
-                    Some(content_type) if content_type == WPD_CONTENT_TYPE_IMAGE => {
-                        Some(MediaKind::Image)
-                    }
-                    Some(content_type) if content_type == WPD_CONTENT_TYPE_VIDEO => {
-                        Some(MediaKind::Video)
-                    }
-                    _ => None,
-                }) else {
-                    continue;
-                };
-                if (kind == MediaKind::Image && !request.include_images)
-                    || (kind == MediaKind::Video && !request.include_videos)
-                {
-                    continue;
-                }
-                let relative_path = join_source_path(&folder_path, &name);
-                progress.media_found += 1;
-                progress.bytes_found = progress
-                    .bytes_found
-                    .saturating_add(properties.size.unwrap_or(0));
-                media.push(MediaObject {
-                    object_id,
-                    parent_id: folder.object_id.clone(),
-                    persistent_id: properties.persistent_id,
-                    device_key: session.summary.key.clone(),
-                    device_name: session.summary.friendly_name.clone(),
-                    storage_key: folder.storage_key.clone(),
-                    storage_name: folder.storage_name.clone(),
-                    relative_path,
-                    original_file_name: name,
-                    size: properties.size,
-                    modified_unix_ms: properties.modified_unix_ms,
-                    created_unix_ms: properties.created_unix_ms,
-                    kind,
-                });
-                if progress.objects_scanned % 128 == 0 {
-                    let _ = progress_sender.send(progress);
+                if finished {
+                    break;
                 }
             }
-            let _ = progress_sender.send(progress);
+            progress_emitter.emit(progress, true);
         }
+        progress_emitter.emit(progress, true);
         Ok(media)
     }
 
@@ -619,30 +661,43 @@ fn enumerate_children(
     content: &IPortableDeviceContent,
     parent_id: &str,
 ) -> Result<Vec<String>, WpdError> {
-    let parent_id_wide = wide(parent_id);
-    let enumerator = unsafe { content.EnumObjects(0, PCWSTR(parent_id_wide.as_ptr()), None) }
-        .map_err(|error| windows_error("enumerate device objects", error))?;
+    let enumerator = child_object_enumerator(content, parent_id)?;
     let mut output = Vec::new();
     loop {
-        let mut pointers = vec![PWSTR::null(); 128];
-        let mut fetched = 0_u32;
-        let result = unsafe { enumerator.Next(&mut pointers, &mut fetched) };
-        if result.is_err() {
-            return Err(hresult_error("enumerate device objects", result));
-        }
-        if fetched == 0 {
-            break;
-        }
-        for pointer in pointers.into_iter().take(fetched as usize) {
-            if !pointer.is_null() {
-                output.push(unsafe { take_pwstr(pointer) });
-            }
-        }
-        if fetched < 128 {
+        let (batch, finished) = next_child_batch(&enumerator)?;
+        output.extend(batch);
+        if finished {
             break;
         }
     }
     Ok(output)
+}
+
+fn child_object_enumerator(
+    content: &IPortableDeviceContent,
+    parent_id: &str,
+) -> Result<IEnumPortableDeviceObjectIDs, WpdError> {
+    let parent_id_wide = wide(parent_id);
+    unsafe { content.EnumObjects(0, PCWSTR(parent_id_wide.as_ptr()), None) }
+        .map_err(|error| windows_error("enumerate device objects", error))
+}
+
+fn next_child_batch(
+    enumerator: &IEnumPortableDeviceObjectIDs,
+) -> Result<(Vec<String>, bool), WpdError> {
+    let mut pointers = vec![PWSTR::null(); CHILD_BATCH_SIZE];
+    let mut fetched = 0_u32;
+    let result = unsafe { enumerator.Next(&mut pointers, &mut fetched) };
+    if result.is_err() {
+        return Err(hresult_error("enumerate device objects", result));
+    }
+    let mut output = Vec::with_capacity(fetched as usize);
+    for pointer in pointers.into_iter().take(fetched as usize) {
+        if !pointer.is_null() {
+            output.push(unsafe { take_pwstr(pointer) });
+        }
+    }
+    Ok((output, fetched < CHILD_BATCH_SIZE as u32))
 }
 
 fn read_object_properties(
@@ -853,4 +908,28 @@ fn hresult_error(operation: &str, code: HRESULT) -> WpdError {
 
 fn format_hresult(code: HRESULT) -> String {
     format!("0x{:08X}", code.0 as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_progress_is_throttled_but_forced_updates_are_delivered() {
+        let (sender, receiver) = mpsc::channel();
+        let mut emitter = ScanProgressEmitter::new(&sender);
+        let started = Instant::now();
+        let progress = ScanProgress {
+            folders_scanned: 1,
+            objects_scanned: 1,
+            media_found: 1,
+            bytes_found: 4,
+        };
+
+        assert!(emitter.emit_at(progress, started, false));
+        assert!(!emitter.emit_at(progress, started + Duration::from_millis(199), false));
+        assert!(emitter.emit_at(progress, started + Duration::from_millis(200), false));
+        assert!(emitter.emit_at(progress, started + Duration::from_millis(201), true));
+        assert_eq!(receiver.try_iter().count(), 3);
+    }
 }

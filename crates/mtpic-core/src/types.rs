@@ -152,7 +152,12 @@ pub struct JobSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "event", content = "data")]
+#[serde(
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    tag = "event",
+    content = "data"
+)]
 pub enum ScanEvent {
     Started {
         operation_id: OperationId,
@@ -175,7 +180,12 @@ pub enum ScanEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "event", content = "data")]
+#[serde(
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    tag = "event",
+    content = "data"
+)]
 pub enum ImportEvent {
     Started { job: JobSnapshot },
     Progress { job: JobSnapshot },
@@ -360,5 +370,48 @@ mod tests {
             last_error: None,
         };
         assert!(!is_strong_match(&source, &record));
+    }
+
+    #[test]
+    fn scan_events_use_the_frontend_wire_format() {
+        let progress = serde_json::to_value(ScanEvent::Progress {
+            folders_scanned: 2,
+            objects_scanned: 128,
+            media_found: 96,
+            bytes_found: 4096,
+        })
+        .unwrap();
+        assert_eq!(progress["event"], "progress");
+        assert_eq!(progress["data"]["foldersScanned"], 2);
+        assert_eq!(progress["data"]["objectsScanned"], 128);
+        assert_eq!(progress["data"]["mediaFound"], 96);
+        assert_eq!(progress["data"]["bytesFound"], 4096);
+        assert!(progress["data"].get("objects_scanned").is_none());
+
+        let disconnected = serde_json::to_value(ScanEvent::DeviceDisconnected {
+            message: "disconnected".into(),
+        })
+        .unwrap();
+        assert_eq!(disconnected["event"], "device_disconnected");
+    }
+
+    #[test]
+    fn import_events_use_snake_case_event_names() {
+        let failed = serde_json::to_value(ImportEvent::FileFailed {
+            failure: ImportFailure {
+                job_id: "job".into(),
+                object_id: "object".into(),
+                source_path: "DCIM/image.jpg".into(),
+                operation: "read".into(),
+                error_code: Some("E_FAIL".into()),
+                message: "failed".into(),
+                retryable: true,
+                attempts: 1,
+            },
+        })
+        .unwrap();
+        assert_eq!(failed["event"], "file_failed");
+        assert_eq!(failed["data"]["failure"]["jobId"], "job");
+        assert_eq!(failed["data"]["failure"]["sourcePath"], "DCIM/image.jpg");
     }
 }
